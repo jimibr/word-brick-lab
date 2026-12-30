@@ -6,6 +6,22 @@
 
 **[Try the live demo](https://jimibr.github.io/word-brick-lab/)**
 
+## Try the To Be pilot
+
+Build and rearrange English sentences with seven 3D-printable word and
+punctuation bricks. The activity takes about ten minutes and uses one set per
+pair of learners.
+
+1. Download the [To Be pilot project](samples/to-be-pilot.wordbrick.json) and open
+   [WordBrickLab](https://jimibr.github.io/word-brick-lab/).
+2. In **Print & export**, choose **Load project**, select the JSON file, then
+   choose **Download complete set (ZIP)**.
+3. Follow the [print instructions and classroom activity](docs/to-be-pilot.md)
+   in English or Czech. Start with a test print before preparing a class set.
+
+Did the set print successfully? Which sentence did learners build, and where
+did they need help? [Share your pilot feedback on GitHub](https://github.com/jimibr/word-brick-lab/issues/new).
+
 WordBrickLab is a browser-only React application for designing printable, two-stud-wide language-learning bricks. It includes kit-first and sentence-first workflows, Czech and English UI, local autosave, editable token quantities, an interactive 3D preview, deterministic bed packing, binary STL/ZIP export, and versioned project JSON.
 
 > The nominal dimensions are starting points only; physical fit depends on material, printer and slicer calibration.
