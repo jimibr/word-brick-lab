@@ -11,6 +11,7 @@ import {
   MAX_PROJECT_FILE_BYTES,
   MAX_PROJECT_PIECES,
   MAX_PROJECT_TEXT,
+  GEOMETRY_TIMEOUT_MS,
 } from "./domain/limits";
 import { pack } from "./layout/pack";
 import { t } from "./i18n";
@@ -19,14 +20,16 @@ import {
   enableLocalSaving,
   loadProject,
   localSavingEnabled,
+  localSavingAvailable,
+  hasLocalProject,
   saveProject,
-  parseProject,
+  readProject,
   downloadBlob,
 } from "./persistence/storage";
 import { BrickPreview } from "./components/BrickPreview";
 import { BedPreview } from "./components/BedPreview";
 
-import { safeFilename } from "./geometry/createBrick";
+import { safeFilename } from "./domain/filenames";
 import { BODY_HEIGHT } from "./geometry/dimensions";
 import type { GeometryRequest, GeometryResponse } from "./workers/protocol";
 import { SettingIllustration } from "./components/SettingIllustration";
@@ -97,6 +100,13 @@ function App() {
   const [privacyNotice, setPrivacyNotice] = useState("");
   const privacyDialog = useRef<HTMLDialogElement>(null);
   const workerRef = useRef<Worker | null>(null);
+  const exportTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  const canSaveLocally = localSavingAvailable();
+  const [legacyStorage, setLegacyStorage] = useState(
+    () => !localSavingAvailable() && hasLocalProject(),
+  );
   const locale = project.locale;
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -107,6 +117,7 @@ function App() {
   useEffect(() => {
     const stopIfCleared = () => {
       if (!localSavingEnabled()) setSaving(false);
+      setLegacyStorage(!localSavingAvailable() && hasLocalProject());
     };
     window.addEventListener("storage", stopIfCleared);
     return () => window.removeEventListener("storage", stopIfCleared);
@@ -179,8 +190,10 @@ function App() {
   }
   function stopLocalSaving() {
     setSaving(false);
+    const cleared = clearLocalProject();
+    if (cleared) setLegacyStorage(false);
     setPrivacyNotice(
-      clearLocalProject()
+      cleared
         ? say(
             "Místní uložení bylo smazáno.",
             "The locally saved project was deleted.",
@@ -264,9 +277,16 @@ function App() {
       ),
     }));
   }
-  useEffect(() => () => workerRef.current?.terminate(), []);
+  useEffect(
+    () => () => {
+      workerRef.current?.terminate();
+      clearTimeout(exportTimer.current);
+    },
+    [],
+  );
 
   function stopExport() {
+    clearTimeout(exportTimer.current);
     workerRef.current?.terminate();
     workerRef.current = null;
     setBusy(null);
@@ -315,6 +335,16 @@ function App() {
           downloadBlob(new Blob([data.file], { type: mime }), filename);
         }
       };
+      exportTimer.current = setTimeout(
+        () =>
+          fail(
+            say(
+              "Export překročil časový limit. Rozdělte sadu.",
+              "Export timed out. Split the set into smaller projects.",
+            ),
+          ),
+        GEOMETRY_TIMEOUT_MS,
+      );
       worker.postMessage(request);
     } catch (error) {
       stopExport();
@@ -367,15 +397,7 @@ function App() {
           say("Soubor projektu je příliš velký.", "Project file is too large."),
         );
       }
-      const p = refresh(parseProject(await file.text()));
-      if (
-        p.bricks.reduce((sum, brick) => sum + brick.quantity, 0) >
-        MAX_PROJECT_PIECES
-      ) {
-        throw new Error(
-          say("Projekt má příliš mnoho kusů.", "Project has too many pieces."),
-        );
-      }
+      const p = readProject(await file.text());
       setProject(p);
       setSelected(undefined);
       setDraft(p.sentences.map((s) => s.text).join("\n"));
@@ -515,6 +537,20 @@ function App() {
         </span>
       </div>
       <main>
+        {legacyStorage && (
+          <div className="warning" role="alert">
+            {say(
+              "V prohlížeči zůstal dříve uložený projekt na sdíleném webu. Obnovte ho, uložte do souboru a smažte z místního úložiště.",
+              "A previously saved project remains on shared hosting. Restore it, save it to a file, and delete it from browser storage.",
+            )}
+            <button
+              type="button"
+              onClick={() => privacyDialog.current?.showModal()}
+            >
+              {say("Spravovat uložený projekt", "Manage saved project")}
+            </button>
+          </div>
+        )}
         {step !== 5 && (
           <div className={step === 1 ? "page-heading mission" : "page-heading"}>
             <div>
@@ -785,9 +821,7 @@ function App() {
                 <h3>{say("Vaše věty ve 3D", "Your sentences in 3D")}</h3>
               </div>
               <BrickPreview
-                bricks={project.bricks.filter(
-                  (b) => !b.errors.length && b.quantity > 0,
-                )}
+                bricks={valid}
                 settings={project.geometry}
                 locale={locale}
               />
@@ -1410,10 +1444,15 @@ function App() {
           )}
         </p>
         <p>
-          {say(
-            "Pokud zapnete ukládání, projekt a volba ukládání zůstanou v místním úložišti tohoto prohlížeče, dokud je nesmažete.",
-            "If you enable saving, your project and saving preference stay in this browser’s local storage until you delete them.",
-          )}
+          {canSaveLocally
+            ? say(
+                "Pokud zapnete ukládání, projekt a volba ukládání zůstanou v místním úložišti tohoto prohlížeče, dokud je nesmažete.",
+                "If you enable saving, your project and saving preference stay in this browser’s local storage until you delete them.",
+              )
+            : say(
+                "Na sdíleném webu je místní ukládání vypnuté. Projekt uložte do souboru v části Tisk a export. Dříve uložený projekt můžete obnovit a poté smazat z úložiště.",
+                "Browser autosave is disabled on shared hosting. Save a project file in Print & export. You can restore a previously saved project and then delete it from storage.",
+              )}
         </p>
         <p>
           {say(
@@ -1431,12 +1470,14 @@ function App() {
         <div className="privacy-actions">
           {!saving && (
             <>
-              <button type="button" onClick={startLocalSaving}>
-                {say(
-                  "Zapnout ukládání v tomto prohlížeči",
-                  "Enable saving in this browser",
-                )}
-              </button>
+              {canSaveLocally && (
+                <button type="button" onClick={startLocalSaving}>
+                  {say(
+                    "Zapnout ukládání v tomto prohlížeči",
+                    "Enable saving in this browser",
+                  )}
+                </button>
+              )}
               <button type="button" onClick={restoreLocalProject}>
                 {say("Obnovit uložený projekt", "Restore a saved project")}
               </button>
@@ -1462,6 +1503,7 @@ function App() {
 
 function contentProject(project: Project, text: string): Project {
   const lines = text
+    .slice(0, MAX_PROJECT_TEXT)
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter(Boolean);

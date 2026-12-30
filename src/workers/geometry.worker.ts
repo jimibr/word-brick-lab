@@ -6,11 +6,18 @@ import {
   geometryToBinaryStl,
   initializeGeometry,
   layoutToBinaryStl,
-  safeFilename,
 } from "../geometry/createBrick";
+import { safeFilename } from "../domain/filenames";
 import { BODY_HEIGHT } from "../geometry/dimensions";
 import type { PrintBedLayout } from "../domain/types";
 import type { GeometryRequest, GeometryResponse } from "./protocol";
+import {
+  ExportBudget,
+  assertPrintableBrick,
+  stlBytes,
+} from "../geometry/budget";
+import { pack } from "../layout/pack";
+import { MAX_PROJECT_PIECES } from "../domain/limits";
 
 const send = (message: GeometryResponse, transfer: Transferable[] = []) =>
   self.postMessage(message, { transfer });
@@ -19,8 +26,27 @@ function createZip({
   bricks,
   settings,
   options,
-  layout,
 }: Extract<GeometryRequest, { type: "zip" }>) {
+  if (
+    !bricks.length ||
+    bricks.length > MAX_PROJECT_PIECES ||
+    new Set(bricks.map((b) => b.id)).size !== bricks.length ||
+    bricks.some((b) => b.quantity < 1)
+  ) {
+    throw new RangeError("Invalid export set");
+  }
+  bricks.forEach(assertPrintableBrick);
+  const layout = pack(bricks, options);
+  if (layout.unplaced.length)
+    throw new RangeError("Some bricks do not fit the print bed");
+  const budget = new ExportBudget();
+  const triangles = (
+    geometry: ReturnType<typeof createBrickMeshes>["merged"],
+  ) => geometry.getAttribute("position").count / 3;
+  const addFile = (name: string, data: Uint8Array) => {
+    budget.reserve(data.byteLength);
+    files[name] = data;
+  };
   const files: Record<string, Uint8Array> = {};
   const usedNames = new Set<string>();
   const generated = new Map<
@@ -48,6 +74,15 @@ function createZip({
       const size = `2x${brick.studs}`;
       const file = `bricks/${name}-brick-${size}.stl`;
       try {
+        // Reserve every copy before serializing; repeated entries still cost ZIP work.
+        budget.reserve(
+          stlBytes(triangles(meshes.merged)),
+          1 + (options.expandQuantities ? brick.quantity : 0),
+        );
+        if (options.separateColors) {
+          budget.reserve(stlBytes(triangles(meshes.body)));
+          budget.reserve(stlBytes(triangles(meshes.text)));
+        }
         const stl = new Uint8Array(geometryToBinaryStl(meshes.merged));
         files[file] = stl;
         if (options.separateColors) {
@@ -98,35 +133,44 @@ function createZip({
         return { ...part, x, y, rotated };
       });
       const number = String(plate).padStart(2, "0");
+      budget.reservePlate(
+        items.reduce((sum, item) => sum + triangles(item.geometry), 0),
+      );
       files[`layouts/plate-${number}.stl`] = new Uint8Array(
         layoutToBinaryStl(items, options.bedWidth, options.bedDepth),
       );
       progress();
     }
-    files["manifest.json"] = strToU8(
-      JSON.stringify(
-        {
-          schemaVersion: 1,
-          units: "mm",
-          parts,
-          plates: layout.plates,
-          layout,
-        },
-        null,
-        2,
+    addFile(
+      "manifest.json",
+      strToU8(
+        JSON.stringify(
+          {
+            schemaVersion: 1,
+            units: "mm",
+            parts,
+            plates: layout.plates,
+            layout,
+          },
+          null,
+          2,
+        ),
       ),
     );
-    files["README.txt"] = strToU8(
-      [
-        "WordBrickLab export",
-        "",
-        `Construction: fullBrick. Units: millimetres. Origin: centre of each part, open underside at Z=0.`,
-        "STL has no color or print profile. Import separate body and text files as parts of one object without changing their coordinates.",
-        `For a merged model, change filament at Z=${BODY_HEIGHT} mm where raised text begins.`,
-        "Layout STLs contain separate islands. Positions are recorded in manifest.json.",
-        "",
-        "Print a calibration part before a large batch to check clutch fit.",
-      ].join("\n"),
+    addFile(
+      "README.txt",
+      strToU8(
+        [
+          "WordBrickLab export",
+          "",
+          `Construction: fullBrick. Units: millimetres. Origin: centre of each part, open underside at Z=0.`,
+          "STL has no color or print profile. Import separate body and text files as parts of one object without changing their coordinates.",
+          `For a merged model, change filament at Z=${BODY_HEIGHT} mm where raised text begins.`,
+          "Layout STLs contain separate islands. Positions are recorded in manifest.json.",
+          "",
+          "Print a calibration part before a large batch to check clutch fit.",
+        ].join("\n"),
+      ),
     );
     const zip = zipSync(files, { level: 6 });
     return zip.buffer as ArrayBuffer;
@@ -144,6 +188,9 @@ self.onmessage = async ({ data }: MessageEvent<GeometryRequest>) => {
     } else {
       const meshes = createBrickMeshes(data.brick, data.settings);
       try {
+        new ExportBudget().reserve(
+          stlBytes(meshes.merged.getAttribute("position").count / 3),
+        );
         file = geometryToBinaryStl(meshes.merged);
       } finally {
         disposeBrickMeshes(meshes);

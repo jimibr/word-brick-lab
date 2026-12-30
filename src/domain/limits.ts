@@ -1,3 +1,9 @@
 export const MAX_PROJECT_PIECES = 500;
 export const MAX_PROJECT_TEXT = 6000;
 export const MAX_PROJECT_FILE_BYTES = 2_000_000;
+export const MAX_BRICK_TEXT = 256;
+export const MAX_PREVIEW_BRICKS = 25;
+export const MAX_EXPORT_BYTES = 64 * 1024 * 1024;
+export const MAX_PLATE_STL_BYTES = 16 * 1024 * 1024;
+export const MAX_PREVIEW_BYTES = 32 * 1024 * 1024;
+export const GEOMETRY_TIMEOUT_MS = 60_000;

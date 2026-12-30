@@ -44,7 +44,7 @@ npx playwright install chromium
 npm run e2e
 ```
 
-Everything needed at runtime is bundled by Vite. The app has no backend, accounts, analytics, external API calls, or remote fonts. Project autosave uses `localStorage`; generated meshes are deliberately not persisted.
+Everything needed at runtime is bundled by Vite. The app has no backend, accounts, analytics, external API calls, or remote fonts. Optional browser autosave is available on loopback or a dedicated configured HTTPS origin; it is disabled on shared GitHub Pages origins. Use project JSON export on the public site. Generated meshes are deliberately not persisted. See [deployment security](docs/security.md).
 
 ## Contributing
 
@@ -56,10 +56,10 @@ job passes and the change is ready, squash-merge it and delete the branch.
 
 1. Once the repository supports branch rulesets, confirm **Allow squash merging**
    is enabled under **Settings → General → Pull Requests**.
-2. Run CI on a pull request targeting `main` and confirm that `verify` passes.
+2. Run CI and Dependency Review on a pull request targeting `main` and confirm that `verify` and `dependency-review` pass.
 3. Under **Settings → Rules → Rulesets → New ruleset → Import a ruleset**,
    upload [main.json](.github/rulesets/main.json). Confirm that the ruleset
-   is **Active**, targets `main`, and requires the `verify` check. Select
+   is **Active**, targets `main`, and requires the `verify` and `dependency-review` checks. Select
    **GitHub Actions** as the check source if available, then create the ruleset.
 
 GitHub enforces the saved ruleset. Apply future edits to the JSON to the

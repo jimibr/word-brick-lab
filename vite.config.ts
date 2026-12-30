@@ -1,14 +1,17 @@
-import { defineConfig } from 'vitest/config';
-import react from '@vitejs/plugin-react';
-import { distributionLicenses } from './scripts/distribution-licenses';
+import { defineConfig } from "vitest/config";
+import react from "@vitejs/plugin-react";
+import { distributionLicenses } from "./scripts/distribution-licenses";
+import { securityPolicy } from "./scripts/security-policy";
 
 export default defineConfig({
-  plugins: [react(), distributionLicenses()],
-  worker: { format: 'es' },
+  plugins: [securityPolicy(), react(), distributionLicenses()],
+  server: { host: "127.0.0.1" },
+  preview: { host: "127.0.0.1" },
+  worker: { format: "es" },
   test: {
-    environment: 'jsdom',
+    environment: "jsdom",
     globals: true,
-    setupFiles: ['./src/test/setup.ts'],
-    include: ['src/**/*.test.{ts,tsx}'],
+    setupFiles: ["./src/test/setup.ts"],
+    include: ["src/**/*.test.{ts,tsx}"],
   },
 });

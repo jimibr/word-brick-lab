@@ -5,12 +5,12 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "vite --config vite.config.ts",
     "build": "tsc -b && vite build --config vite.config.ts",
     "build:pages": "npm run build -- --base=/word-brick-lab/",
-    "preview:pages": "vite preview --base=/word-brick-lab/",
-    "test": "vitest run",
-    "test:watch": "vitest",
+    "preview:pages": "vite preview --config vite.config.ts --base=/word-brick-lab/",
+    "test": "node scripts/run-vitest.mjs run --config vite.config.ts",
+    "test:watch": "node scripts/run-vitest.mjs --config vite.config.ts",
     "lint": "eslint .",
     "e2e": "playwright test",
     "format": "prettier --write .",
@@ -46,12 +46,12 @@
     "prettier": "^3.6.2",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.46.4",
-    "vite": "^7.2.2",
+    "vite": "^7.3.8",
     "vitest": "^4.0.8"
   },
   "overrides": {
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.5"
+      "minimatch": "^11.0.25"
     }
   }
 }

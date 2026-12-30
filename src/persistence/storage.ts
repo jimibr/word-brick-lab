@@ -15,9 +15,38 @@ import {
 const key = "wordbricklab.project.v1";
 const savingKey = "wordbricklab.local-saving";
 
+// Storage is isolated by origin, not repository path. Persistence is opt-in only
+// on loopback or on an explicitly configured, dedicated HTTPS origin.
+export function localSavingAvailable(
+  location: Pick<
+    Location,
+    "hostname" | "origin" | "protocol"
+  > = window.location,
+  dedicatedOrigin = import.meta.env.VITE_LOCAL_SAVING_ORIGIN,
+) {
+  const host = location.hostname.toLowerCase().replace(/\.$/, "");
+  if (host === "github.io" || host.endsWith(".github.io")) return false;
+  if (["localhost", "127.0.0.1", "[::1]"].includes(host)) return true;
+  return (
+    location.protocol === "https:" &&
+    !!dedicatedOrigin &&
+    location.origin === dedicatedOrigin
+  );
+}
+
 export function localSavingEnabled() {
   try {
-    return localStorage.getItem(savingKey) === "enabled";
+    return (
+      localSavingAvailable() && localStorage.getItem(savingKey) === "enabled"
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function hasLocalProject() {
+  try {
+    return localStorage.getItem(key) !== null;
   } catch {
     return false;
   }
@@ -119,7 +148,7 @@ const project = z
     contractionMode: z.enum(["whole", "segmented"]),
     quantityMode: z.enum(["reusable", "simultaneous"]),
     sentences: z.array(sentence).max(MAX_PROJECT_TEXT),
-    bricks: z.array(brick).max(MAX_PROJECT_TEXT),
+    bricks: z.array(brick).max(MAX_PROJECT_PIECES),
     geometry: geometry.partial(),
     export: exportSettings.partial(),
   })
@@ -150,7 +179,12 @@ const project = z
 
 export function saveProject(value: Project) {
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    if (!localSavingAvailable()) return false;
+    assertProjectLimits(value);
+    const raw = JSON.stringify(value);
+    if (new TextEncoder().encode(raw).byteLength > MAX_PROJECT_FILE_BYTES)
+      return false;
+    localStorage.setItem(key, raw);
     return true;
   } catch {
     return false;
@@ -161,17 +195,35 @@ export function loadProject(): Project | null {
   try {
     const raw = localStorage.getItem(key);
     if (!raw) return null;
-    const saved = parseProject(raw);
-    return { ...refresh(saved), updatedAt: saved.updatedAt };
+    return readProject(raw);
   } catch {
     return null;
   }
 }
 
 export function parseProject(raw: string): Project {
-  if (raw.length > MAX_PROJECT_FILE_BYTES)
+  if (
+    raw.length > MAX_PROJECT_FILE_BYTES ||
+    new TextEncoder().encode(raw).byteLength > MAX_PROJECT_FILE_BYTES
+  )
     throw new Error("Project file is too large");
-  const data = project.parse(JSON.parse(raw));
+  const value = JSON.parse(raw);
+  // Avoid generating enormous Zod error trees from oversized untrusted arrays.
+  if (
+    Array.isArray(value?.sentences) &&
+    (value.sentences.length > MAX_PROJECT_TEXT ||
+      value.sentences.reduce(
+        (sum: number, item: { tokens?: unknown[] } | null) =>
+          sum + (Array.isArray(item?.tokens) ? item.tokens.length : 0),
+        0,
+      ) > MAX_PROJECT_TEXT)
+  )
+    throw new Error("Project contains too many tokens");
+  if (Array.isArray(value?.bricks) && value.bricks.length > MAX_PROJECT_PIECES)
+    throw new Error("Project contains too many brick types");
+  const parsed = project.safeParse(value);
+  if (!parsed.success) throw new Error("Invalid project data");
+  const data = parsed.data;
   return {
     ...data,
     schemaVersion: SCHEMA_VERSION,
@@ -183,6 +235,31 @@ export function parseProject(raw: string): Project {
     },
     export: { ...DEFAULT_EXPORT, ...data.export },
   };
+}
+
+export function assertProjectLimits(value: Project) {
+  let total = 0;
+  if (
+    value.bricks.length > MAX_PROJECT_PIECES ||
+    value.sentences.reduce((sum, item) => sum + item.text.length + 1, 0) >
+      MAX_PROJECT_TEXT + 1
+  )
+    throw new RangeError("Project exceeds the safe size limit");
+  for (const brick of value.bricks) {
+    if (!Number.isSafeInteger(brick.quantity) || brick.quantity < 0)
+      throw new RangeError("Invalid brick quantity");
+    total += brick.quantity;
+    if (total > MAX_PROJECT_PIECES)
+      throw new RangeError("Project has too many pieces");
+  }
+}
+
+// Every entry point (file import and legacy/local restore) uses the same canonical limits.
+export function readProject(raw: string): Project {
+  const parsed = parseProject(raw);
+  const canonical = refresh(parsed);
+  assertProjectLimits(canonical);
+  return { ...canonical, updatedAt: parsed.updatedAt };
 }
 
 export function downloadBlob(blob: Blob, name: string) {

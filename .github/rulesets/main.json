@@ -26,7 +26,10 @@
     {
       "type": "required_status_checks",
       "parameters": {
-        "required_status_checks": [{ "context": "verify" }],
+        "required_status_checks": [
+          { "context": "verify" },
+          { "context": "dependency-review" }
+        ],
         "strict_required_status_checks_policy": false
       }
     }

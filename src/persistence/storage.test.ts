@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { loadProject, parseProject } from "./storage";
-import { fromKit } from "../domain/project";
+import {
+  loadProject,
+  parseProject,
+  readProject,
+  localSavingAvailable,
+  saveProject,
+} from "./storage";
+import { emptyProject, fromKit, sentence } from "../domain/project";
+import { MAX_PROJECT_FILE_BYTES, MAX_PROJECT_PIECES } from "../domain/limits";
 describe("project JSON", () => {
   it("roundtrips versioned editable state", () => {
     const p = fromKit("to-be");
@@ -93,4 +100,55 @@ it("rejects invalid settings and duplicate brick identifiers", () => {
       }),
     ),
   ).toThrow();
+});
+
+it("recomputes quantities and enforces the same limit for imported and restored projects", () => {
+  const project = emptyProject();
+  project.sentences = [sentence("I ".repeat(MAX_PROJECT_PIECES + 1), project)];
+  project.bricks = []; // Forged derived metadata must not bypass limits.
+  const raw = JSON.stringify(project);
+  expect(() => readProject(raw)).toThrow(/too many pieces/);
+  localStorage.setItem("wordbricklab.project.v1", raw);
+  try {
+    expect(loadProject()).toBeNull();
+  } finally {
+    localStorage.removeItem("wordbricklab.project.v1");
+  }
+});
+
+it("rejects oversized UTF-8 data before parsing", () => {
+  const raw = "é".repeat(Math.floor(MAX_PROJECT_FILE_BYTES / 2) + 1);
+  expect(() => parseProject(raw)).toThrow(/too large/);
+});
+
+it("does not persist unsafe quantities", () => {
+  const project = fromKit("to-be");
+  project.bricks[0]!.quantity = MAX_PROJECT_PIECES + 1;
+  expect(saveProject(project)).toBe(false);
+});
+
+it("disables autosave on shared GitHub Pages even with an explicit override", () => {
+  const github = {
+    hostname: "jimibr.github.io",
+    origin: "https://jimibr.github.io",
+    protocol: "https:",
+  };
+  expect(localSavingAvailable(github, github.origin)).toBe(false);
+  const custom = {
+    hostname: "words.example.org",
+    origin: "https://words.example.org",
+    protocol: "https:",
+  };
+  expect(localSavingAvailable(custom, "")).toBe(false);
+  expect(localSavingAvailable(custom, "https://another.example.org")).toBe(
+    false,
+  );
+  expect(localSavingAvailable(custom, custom.origin)).toBe(true);
+  expect(
+    localSavingAvailable({
+      hostname: "localhost",
+      origin: "http://localhost:5173",
+      protocol: "http:",
+    }),
+  ).toBe(true);
 });

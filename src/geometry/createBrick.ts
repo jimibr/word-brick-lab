@@ -6,6 +6,8 @@ import wasmUrl from "manifold-3d/manifold.wasm?url";
 import type { BrickDefinition, GeometrySettings } from "../domain/types";
 import { BODY_HEIGHT, STUD_PITCH } from "./dimensions";
 import { bundledFont, printableText } from "./font";
+import { assertPrintableBrick } from "./budget";
+export { safeFilename } from "../domain/filenames";
 
 export interface BrickMeshes {
   body: THREE.BufferGeometry;
@@ -47,6 +49,7 @@ export function createBrickMeshes(
   brick: BrickDefinition,
   settings: GeometrySettings,
 ): BrickMeshes {
+  assertPrintableBrick(brick);
   if (!brick.lengthMm || !brick.studs || brick.errors.length) {
     throw new Error(brick.errors[0] ?? "Invalid brick");
   }
@@ -90,8 +93,10 @@ export function createBrickMeshes(
     const shell = keepSolid(hollow.translate(0, 0, height / 2));
     let body = shell;
     if (settings.supportTubes) {
-      const radius = (settings.tubeOuterDiameter - settings.clutchClearance) / 2;
-      const holeRadius = (settings.tubeInnerDiameter + settings.clutchClearance) / 2;
+      const radius =
+        (settings.tubeOuterDiameter - settings.clutchClearance) / 2;
+      const holeRadius =
+        (settings.tubeInnerDiameter + settings.clutchClearance) / 2;
       const ringOuter = keepSection(CrossSection.circle(radius, 64));
       const ringInner = keepSection(CrossSection.circle(holeRadius, 64));
       const ringSection = keepSection(ringOuter.subtract(ringInner));
@@ -194,13 +199,4 @@ export function layoutToBinaryStl(
   } finally {
     merged.dispose();
   }
-}
-
-export function safeFilename(text: string) {
-  const base = text
-    .normalize("NFKD")
-    .replace(/[^\p{L}\p{N}._-]+/gu, "-")
-    .replace(/^[-.]+|[-.]+$/g, "")
-    .slice(0, 60);
-  return base || "brick";
 }

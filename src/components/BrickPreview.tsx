@@ -6,8 +6,13 @@ import type {
   GeometrySettings,
   Locale,
 } from "../domain/types";
-import { createBrickMeshes } from "../geometry/createBrick";
 import { BODY_HEIGHT } from "../geometry/dimensions";
+import { GEOMETRY_TIMEOUT_MS } from "../domain/limits";
+import { selectPreviewBricks } from "../geometry/preview";
+import type {
+  PreviewModel,
+  PreviewResponse,
+} from "../workers/preview-protocol";
 function Controls({ extent, single }: { extent: number; single: boolean }) {
   const { camera, gl } = useThree();
   const ref = useRef<OrbitControls | null>(null);
@@ -34,46 +39,43 @@ function Controls({ extent, single }: { extent: number; single: boolean }) {
   }, [camera, gl, extent, single]);
   return null;
 }
-function SceneReady({ onReady }: { onReady: () => void }) {
-  const frames = useRef(0);
-  useFrame(() => {
-    frames.current += 1;
-    if (frames.current === 2) onReady();
-  });
-  return null;
-}
 function Model({
   brick,
-  settings,
+  model,
   x,
   z,
 }: {
   brick: BrickDefinition;
-  settings: GeometrySettings;
+  model: PreviewModel;
   x: number;
   z: number;
 }) {
-  const meshes = useMemo(
-    () => createBrickMeshes(brick, settings),
-    [brick, settings],
-  );
-  useEffect(
-    () => () => {
-      meshes.body.dispose();
-      meshes.text.dispose();
-      meshes.merged.dispose();
-    },
-    [meshes],
-  );
   return (
-    <group
-      rotation={[-Math.PI / 2, 0, 0]}
-      position={[x, -BODY_HEIGHT / 2, z]}
-    >
-      <mesh castShadow geometry={meshes.body}>
+    <group rotation={[-Math.PI / 2, 0, 0]} position={[x, -BODY_HEIGHT / 2, z]}>
+      <mesh castShadow>
+        <bufferGeometry>
+          <bufferAttribute
+            attach="attributes-position"
+            args={[model.body.positions, 3]}
+          />
+          <bufferAttribute
+            attach="attributes-normal"
+            args={[model.body.normals, 3]}
+          />
+        </bufferGeometry>
         <meshStandardMaterial color={brick.bodyColor} roughness={0.5} />
       </mesh>
-      <mesh castShadow geometry={meshes.text}>
+      <mesh castShadow>
+        <bufferGeometry>
+          <bufferAttribute
+            attach="attributes-position"
+            args={[model.text.positions, 3]}
+          />
+          <bufferAttribute
+            attach="attributes-normal"
+            args={[model.text.normals, 3]}
+          />
+        </bufferGeometry>
         <meshStandardMaterial color={brick.textColor} roughness={0.4} />
       </mesh>
     </group>
@@ -90,11 +92,12 @@ export function BrickPreview({
   settings: GeometrySettings;
   locale?: Locale;
 }) {
-  const [ready, setReady] = useState(false);
+  const preview = useMemo(
+    () => selectPreviewBricks(bricks ?? (brick ? [brick] : [])),
+    [brick, bricks],
+  );
   const items = useMemo(() => {
-    const source = (bricks ?? (brick ? [brick] : [])).filter(
-      (b) => b.lengthMm && !b.errors.length,
-    );
+    const source = preview.bricks;
     const rows: { brick: BrickDefinition; x: number; z: number }[][] = [[]];
     let width = 0;
     source.forEach((b) => {
@@ -118,7 +121,55 @@ export function BrickPreview({
         z: (i - (rows.length - 1) / 2) * 24,
       }));
     });
-  }, [brick, bricks]);
+  }, [preview]);
+  const [result, setResult] = useState<{
+    items: typeof items;
+    settings: GeometrySettings;
+    response: PreviewResponse;
+  }>();
+  useEffect(() => {
+    if (!items.length) return;
+    let worker: Worker | undefined;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (response: PreviewResponse) => {
+      if (cancelled) return;
+      cancelled = true;
+      clearTimeout(timer);
+      worker?.terminate();
+      setResult({ items, settings, response });
+    };
+    try {
+      worker = new Worker(
+        new URL("../workers/preview.worker.ts", import.meta.url),
+        { type: "module" },
+      );
+      worker.onmessage = ({ data }: MessageEvent<PreviewResponse>) =>
+        finish(data);
+      worker.onerror = (event) => {
+        event.preventDefault();
+        finish({ error: "Preview failed" });
+      };
+      worker.onmessageerror = () => finish({ error: "Preview failed" });
+      timer = setTimeout(
+        () => finish({ error: "Preview timed out" }),
+        GEOMETRY_TIMEOUT_MS,
+      );
+      worker.postMessage({ bricks: items.map((item) => item.brick), settings });
+    } catch {
+      timer = setTimeout(() => finish({ error: "Preview unavailable" }), 0);
+    }
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      worker?.terminate();
+    };
+  }, [items, settings]);
+  const response =
+    result?.items === items && result.settings === settings
+      ? result.response
+      : undefined;
+  const models = response && "models" in response ? response.models : undefined;
   const extent = Math.max(
     bricks ? 55 : 24,
     ...items.map(
@@ -137,7 +188,8 @@ export function BrickPreview({
   return (
     <div
       className="canvas-wrap"
-      data-ready={ready}
+      data-ready={!!models}
+      data-preview-count={items.length}
       role="img"
       aria-label={
         locale === "cs"
@@ -145,27 +197,42 @@ export function BrickPreview({
           : "Interactive 3D brick preview"
       }
     >
-      <Canvas
-        style={{ height: "calc(100% - 32px)" }}
-        shadows
-        camera={{ position: [45, 55, 65], fov: 38, far: 5000 }}
-        gl={{ antialias: true }}
-      >
-        <color attach="background" args={["#eee8fb"]} />
-        <hemisphereLight args={["#ffffff", "#9284a6", 1.8]} />
-        <directionalLight position={[30, 70, 40]} intensity={2.3} />
-        {items.map((item) => (
-          <Model key={item.brick.id} {...item} settings={settings} />
-        ))}
-        <Controls extent={extent} single={!bricks} />
-        <SceneReady onReady={() => setReady(true)} />
-      </Canvas>
-      {!ready && (
+      {models && (
+        <Canvas
+          style={{ height: "calc(100% - 32px)" }}
+          shadows
+          camera={{ position: [45, 55, 65], fov: 38, far: 5000 }}
+          gl={{ antialias: true }}
+        >
+          <color attach="background" args={["#eee8fb"]} />
+          <hemisphereLight args={["#ffffff", "#9284a6", 1.8]} />
+          <directionalLight position={[30, 70, 40]} intensity={2.3} />
+          {items.map((item, index) => (
+            <Model key={item.brick.id} {...item} model={models[index]!} />
+          ))}
+          <Controls extent={extent} single={!bricks} />
+        </Canvas>
+      )}
+      {!response && (
         <div className="scene-loading" role="status">
           {locale === "cs" ? "Připravuji 3D náhled…" : "Preparing 3D preview…"}
         </div>
       )}
+      {response && "error" in response && (
+        <div className="scene-loading" role="alert">
+          {locale === "cs"
+            ? "3D náhled se nepodařilo připravit. Zkuste menší sadu."
+            : "Could not prepare the 3D preview. Try a smaller set."}
+        </div>
+      )}
       <div className="view-hint">
+        {preview.total > items.length && (
+          <span>
+            {locale === "cs"
+              ? `Náhled ${items.length} z ${preview.total} kostek. `
+              : `Previewing ${items.length} of ${preview.total} bricks. `}
+          </span>
+        )}
         {locale === "cs"
           ? "Tažením otáčejte · kolečkem přibližujte"
           : "Drag to rotate · scroll to zoom"}
